@@ -1,68 +1,68 @@
-name: Chub Registration Diagnostic
-
+name: Publish Dungeon Map Stage
 on:
   workflow_dispatch:
-
 permissions:
-  contents: write
-
+  contents: read
+concurrency:
+  group: chub-dungeon-map-upload
+  cancel-in-progress: false
 jobs:
-  register:
+  build-and-upload:
     runs-on: ubuntu-latest
-
+    if: github.ref == 'refs/heads/main'
+    env:
+      STAGE_ID: dungeon-master-stage2-937410329c72
     steps:
       - uses: actions/checkout@v4
-
-      - name: Register Stage
-        env:
-          CHUB_AUTH_TOKEN: ${{ secrets.CHUB_AUTH_TOKEN }}
-          STAGE_NAME: ${{ github.event.repository.name }}
+      - name: Verify registered Stage ID
         run: |
           set -euo pipefail
-
-          if [ -z "$CHUB_AUTH_TOKEN" ]; then
-            echo "Missing CHUB_AUTH_TOKEN"
-            exit 1
-          fi
-
-          if grep -q '^extension_id:' public/chub_meta.yaml; then
-            echo "Stage ID already exists."
-            exit 1
-          fi
-
-          STATUS=$(curl --silent --show-error \
-            --connect-timeout 20 \
-            --max-time 60 \
-            --dump-header headers.txt \
-            --output response.json \
+          id=$(sed -n 's/^extension_id:[[:space:]]*//p' public/chub_meta.yaml | tr -d " '\"\r")
+          test "$id" = "$STAGE_ID" || { echo 'Stage ID missing or mismatched. Upload stopped.'; exit 1; }
+          echo "Registered Stage: $id"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '21.7.1'
+      - name: Install dependencies
+        run: |
+          corepack enable
+          yarn --version
+          yarn install --frozen-lockfile
+      - name: Test dungeon engine
+        run: |
+          yarn tsc -p tsconfig.engine.json
+          printf '{"type":"commonjs"}\n' > dist-engine/package.json
+          node --test tests/engine.test.cjs
+          rm -rf dist-engine
+      - name: Build Stage
+        run: |
+          yarn build
+          cp public/chub_meta.yaml dist/chub_meta.yaml
+          test -f dist/index.html
+          (cd dist && zip -qr ../build.zip .)
+          unzip -t build.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dungeon-map-build
+          path: build.zip
+      - name: Upload to existing Chub Stage
+        env:
+          CHUB_AUTH_TOKEN: ${{ secrets.CHUB_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${CHUB_AUTH_TOKEN:?Missing CHUB_AUTH_TOKEN}"
+          status=$(curl --silent --show-error \
+            --connect-timeout 20 --max-time 180 \
+            --dump-header headers.txt --output response.txt \
             --write-out '%{http_code}' \
-            -X POST \
             -H "CH-API-KEY: $CHUB_AUTH_TOKEN" \
-            -H "Content-Type: application/json" \
-            --data "$(jq -nc --arg name "$STAGE_NAME" '{name:$name}')" \
-            https://api.chub.ai/extensions)
-
-          echo "HTTP STATUS: $STATUS"
-
+            -F 'file=@build.zip' \
+            "https://api.chub.ai/extension/$STAGE_ID/upload")
+          echo "HTTP STATUS: $status"
           grep -Ei '^(HTTP/|server:|content-type:|cf-ray:|x-request-id:|date:)' headers.txt || true
-
-          if [[ "$STATUS" != 2* ]]; then
-            head -c 2000 response.json
+          if [[ "$status" != 2* ]]; then
+            echo 'Upload failed; registered Stage ID remains unchanged.'
+            head -c 2000 response.txt | sed -E 's/[^[:print:]\t]//g' | sed 's/^/Response: /'
             exit 1
           fi
-
-          STAGE_ID=$(jq -er '.id_v2' response.json)
-
-          if [[ ! "$STAGE_ID" =~ ^[a-zA-Z0-9_-]+$ ]]; then
-            echo "Invalid Stage ID"
-            exit 1
-          fi
-
-          echo "STAGE ID: $STAGE_ID"
-          printf "\nextension_id: '%s'\n" "$STAGE_ID" >> public/chub_meta.yaml
-
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add public/chub_meta.yaml
-          git commit -m "Register Chub Stage"
-          git push
+          echo "Upload accepted for $STAGE_ID. Verify Stage in My Stages."
