@@ -42,10 +42,10 @@ function compact(s:string):string{return s.replace(/\s+/g,' ').trim().slice(0,18
 export function recordNotes(s:State,notes:string[]):State {const t=clone(s),id=roomId(t);if(!id)return t;const list=current(t).notes[id]??[];for(const v of notes.slice(0,3)){const n=compact(v);if(n&&!list.includes(n)&&list.length<12)list.push(n);}current(t).notes[id]=list;return t;}
 export function map(s:State,radius=10):string {if(!s.started)return 'Not started';const l=layout(s.seed,s.floor),f=s.floors[String(s.floor)];radius=Math.max(2,Math.min(32,radius));const lines:string[]=[];for(let y=s.pos.y-radius;y<=s.pos.y+radius;y++){let line='';for(let x=s.pos.x-radius;x<=s.pos.x+radius;x++){const k=key({x,y});line+=x===s.pos.x&&y===s.pos.y?'Ｘ':!f?.seen[k]?'８':l.tiles[k]==='Ｄ'&&f.doors[k]==='closed'?'＃':l.tiles[k]??'８';}lines.push(line);}return lines.join('\n');}
 const direction=(v:string):Dir|undefined=>({N:'N',NORTH:'N',E:'E',EAST:'E',S:'S',SOUTH:'S',W:'W',WEST:'W'} as Record<string,Dir>)[v.toUpperCase()];
-export function input(state:State,message:string):{state:State;command:boolean}{let s=clone(state);s.turn++;s.last='Narrative input; no engine movement or state change.';const text=message.trim();const m=text.match(/^\/(\w+)(?:\s+([\s\S]*))?$/);const shortcut=text.match(/^(?:GO|RETURN) (NORTH|EAST|SOUTH|WEST)$/i);if(!m&&!shortcut)return {state:s,command:false};const cmd=shortcut?'go':m![1].toLowerCase(),arg=shortcut?shortcut[1]:m![2]??'',parts=arg.trim().split(/\s+/);const d=direction(parts[0]??'');
+export function input(state:State,message:string):{state:State;command:boolean}{let s=clone(state);s.turn++;s.last='Narrative input; no engine movement or state change.';const text=message.trim();const selection=text.match(/^(?:MOVE\s+)?([NESW][12]|UP|DOWN)$/i);if(selection){const code=selection[1].toUpperCase(),option=movementOptions(s).find(o=>o.code===code);if(!option)return {state:{...s,last:`Map selection ${code} rejected: not available here.`},command:true};s=applyNarrativeAction(s,option.action);s.last+=` [Map selection ${code}]`;return {state:s,command:true};}const m=text.match(/^\/(\w+)(?:\s+([\s\S]*))?$/);const shortcut=text.match(/^(?:GO|RETURN) (NORTH|EAST|SOUTH|WEST)$/i);if(!m&&!shortcut)return {state:s,command:false};const cmd=shortcut?'go':m![1].toLowerCase(),arg=shortcut?shortcut[1]:m![2]??'',parts=arg.trim().split(/\s+/);const d=direction(parts[0]??'');
  switch(cmd){case 'start':s=begin(s,arg);s.turn=state.turn+1;break;case 'go':s=d?move(s,d,parts[1]===undefined?1:Number(parts[1])):{...s,last:'Usage: /go N|E|S|W [1–12]'};break;case 'up':case 'down':s=stairs(s,cmd);break;case 'open':case 'close':s=d?door(s,d,cmd==='open'):{...s,last:'Specify adjacent direction.'};break;case 'note':s=recordNotes(s,[arg]);s.last=roomId(s)?'Room note recorded (maximum 12 per room).':'No current room.';break;case 'recall':{const id=arg.trim().toUpperCase(),match=id.match(/^F(\d+)R(\d+)$/),f=match?s.floors[match[1]]:undefined;s.last=f?.visited[id]?`${id}: ${(f.notes[id]??[]).join(' | ')||'Visited; no notes.'}`:'Room not previously visited.';break;}case 'map':case 'look':s.last=`${cmd} requested; no world time advancement required.`;break;default:s.last='Unknown command. /start /go /up /down /open /close /note /recall /map /look';}
  return {state:s,command:true};}
-export function context(s:State):string {if(!s.started)return `Dungeon Stage not started. Complete character creation, then ask for /start [optional seed]. Do not invent a dungeon map yet. Last command: ${s.last}`;const l=layout(s.seed,s.floor),id=roomId(s),f=s.floors[String(s.floor)],known=Object.keys(f.visited),notes=id?f.notes[id]??[]:[],adj=dirs.filter(d=>passable(s,l,add(s.pos,DIR[d])));return JSON.stringify({seed:s.seed,floor:s.floor,pos:s.pos,room:id,adjacentTiles:adj,closedDoors:dirs.filter(d=>{const k=key(add(s.pos,DIR[d]));return l.tiles[k]==='Ｄ'&&f.doors[k]==='closed'}),stairs:same(s.pos,l.up)&&s.floor>1?'up':same(s.pos,l.down)&&s.floor<20?'down':null,visited:known.length,roomNotes:notes,last:s.last,turn:s.turn,actions:availableActions(s)});}
+export function context(s:State):string {if(!s.started)return `Dungeon Stage not started. Complete character creation, then ask for /start [optional seed]. Do not invent a dungeon map yet. Last command: ${s.last}`;const l=layout(s.seed,s.floor),id=roomId(s),f=s.floors[String(s.floor)],known=Object.keys(f.visited),notes=id?f.notes[id]??[]:[],adj=dirs.filter(d=>passable(s,l,add(s.pos,DIR[d])));return JSON.stringify({seed:s.seed,floor:s.floor,pos:s.pos,room:id,adjacentTiles:adj,closedDoors:dirs.filter(d=>{const k=key(add(s.pos,DIR[d]));return l.tiles[k]==='Ｄ'&&f.doors[k]==='closed'}),stairs:same(s.pos,l.up)&&s.floor>1?'up':same(s.pos,l.down)&&s.floor<20?'down':null,visited:known.length,roomNotes:notes,last:s.last,turn:s.turn,actions:availableActions(s),movement:movementOptions(s).map(o=>({code:o.code,action:o.action,label:o.label}))});}
 
 // A named route is derived from the fixed geometry, never from model-supplied coordinates.
 export type Route={id:string;dir:Dir;to:'passage'|'room';path:Pos[]};
@@ -73,6 +73,22 @@ export function availableActions(s:State):string[]{
  if(s.floor>1&&same(s.pos,l.up))a.push('UP');if(s.floor<20&&same(s.pos,l.down))a.push('DOWN');
  for(const d of dirs){const k=key(add(s.pos,DIR[d]));if(l.tiles[k]==='Ｄ')a.push(`${s.floors[String(s.floor)]?.doors[k]==='closed'?'OPEN':'CLOSE'}_${d}`);}
  return a;
+}
+export type MovementOption={code:string;action:string;label:string;anchor:Pos;dir:Dir|null};
+const compass:Record<Dir,string>={N:'North',E:'East',S:'South',W:'West'};
+export function movementOptions(s:State):MovementOption[]{
+ if(!s.started)return [];
+ const l=layout(s.seed,s.floor),seen=s.floors[String(s.floor)]?.seen??{},id=roomId(s);
+ const rs=routes(s),out:MovementOption[]=[];
+ for(const r of rs){
+  // Use the first known exit tile, not the unseen destination room.
+  const anchor=r.path.find(p=>seen[key(p)]&&(id?l.roomAt[key(p)]!==id:true));
+  if(!anchor)continue;
+  out.push({code:r.dir+(r.to==='passage'?'1':'2'),action:r.id,label:`${compass[r.dir]} — ${r.to==='passage'?'corridor entrance':'next room'}`,anchor,dir:r.dir});
+ }
+ if(s.floor>1&&same(s.pos,l.up))out.push({code:'UP',action:'UP',label:'Ascend stairs',anchor:s.pos,dir:null});
+ if(s.floor<20&&same(s.pos,l.down))out.push({code:'DOWN',action:'DOWN',label:'Descend stairs',anchor:s.pos,dir:null});
+ return out;
 }
 export function applyNarrativeAction(s:State,action:unknown):State{
  if(action==='STAY')return {...s,last:'No spatial change.'};
