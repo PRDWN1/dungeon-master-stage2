@@ -45,4 +45,65 @@ const direction=(v:string):Dir|undefined=>({N:'N',NORTH:'N',E:'E',EAST:'E',S:'S'
 export function input(state:State,message:string):{state:State;command:boolean}{let s=clone(state);s.turn++;s.last='Narrative input; no engine movement or state change.';const text=message.trim();const m=text.match(/^\/(\w+)(?:\s+([\s\S]*))?$/);const shortcut=text.match(/^(?:GO|RETURN) (NORTH|EAST|SOUTH|WEST)$/i);if(!m&&!shortcut)return {state:s,command:false};const cmd=shortcut?'go':m![1].toLowerCase(),arg=shortcut?shortcut[1]:m![2]??'',parts=arg.trim().split(/\s+/);const d=direction(parts[0]??'');
  switch(cmd){case 'start':s=begin(s,arg);s.turn=state.turn+1;break;case 'go':s=d?move(s,d,parts[1]===undefined?1:Number(parts[1])):{...s,last:'Usage: /go N|E|S|W [1–12]'};break;case 'up':case 'down':s=stairs(s,cmd);break;case 'open':case 'close':s=d?door(s,d,cmd==='open'):{...s,last:'Specify adjacent direction.'};break;case 'note':s=recordNotes(s,[arg]);s.last=roomId(s)?'Room note recorded (maximum 12 per room).':'No current room.';break;case 'recall':{const id=arg.trim().toUpperCase(),match=id.match(/^F(\d+)R(\d+)$/),f=match?s.floors[match[1]]:undefined;s.last=f?.visited[id]?`${id}: ${(f.notes[id]??[]).join(' | ')||'Visited; no notes.'}`:'Room not previously visited.';break;}case 'map':case 'look':s.last=`${cmd} requested; no world time advancement required.`;break;default:s.last='Unknown command. /start /go /up /down /open /close /note /recall /map /look';}
  return {state:s,command:true};}
-export function context(s:State):string {if(!s.started)return `Dungeon Stage not started. Complete character creation, then ask for /start [optional seed]. Do not invent a dungeon map yet. Last command: ${s.last}`;const l=layout(s.seed,s.floor),id=roomId(s),f=s.floors[String(s.floor)],known=Object.keys(f.visited),notes=id?f.notes[id]??[]:[],adj=dirs.filter(d=>passable(s,l,add(s.pos,DIR[d])));return JSON.stringify({seed:s.seed,floor:s.floor,pos:s.pos,room:id,exits:adj,closedDoors:dirs.filter(d=>{const k=key(add(s.pos,DIR[d]));return l.tiles[k]==='Ｄ'&&f.doors[k]==='closed'}),stairs:same(s.pos,l.up)&&s.floor>1?'up':same(s.pos,l.down)&&s.floor<20?'down':null,visited:known.length,roomNotes:notes,last:s.last,localMap:map(s,5)});}
+export function context(s:State):string {if(!s.started)return `Dungeon Stage not started. Complete character creation, then ask for /start [optional seed]. Do not invent a dungeon map yet. Last command: ${s.last}`;const l=layout(s.seed,s.floor),id=roomId(s),f=s.floors[String(s.floor)],known=Object.keys(f.visited),notes=id?f.notes[id]??[]:[],adj=dirs.filter(d=>passable(s,l,add(s.pos,DIR[d])));return JSON.stringify({seed:s.seed,floor:s.floor,pos:s.pos,room:id,adjacentTiles:adj,closedDoors:dirs.filter(d=>{const k=key(add(s.pos,DIR[d]));return l.tiles[k]==='Ｄ'&&f.doors[k]==='closed'}),stairs:same(s.pos,l.up)&&s.floor>1?'up':same(s.pos,l.down)&&s.floor<20?'down':null,visited:known.length,roomNotes:notes,last:s.last,turn:s.turn,actions:availableActions(s)});}
+
+// A named route is derived from the fixed geometry, never from model-supplied coordinates.
+export type Route={id:string;dir:Dir;to:'passage'|'room';path:Pos[]};
+export function routes(s:State):Route[]{
+ if(!s.started)return [];
+ const l=layout(s.seed,s.floor),id=l.roomAt[key(s.pos)],r=l.rooms.find(x=>x.id===id),out:Route[]=[];
+ for(const d of dirs){
+  const path:Pos[]=[];let p={...s.pos};
+  // Within a rectangular room, align with the fixed corridor axis.
+  if(r){const axis:Dir=d==='N'||d==='S'?(p.x<r.center.x?'E':'W'):(p.y<r.center.y?'S':'N');
+   while((d==='N'||d==='S'?p.x!==r.center.x:p.y!==r.center.y)){p=add(p,DIR[axis]);if(!passable(s,l,p))break;path.push(p);}
+  }
+  let passage=false;
+  for(let n=0;n<16;n++){
+   const next=add(p,DIR[d]);if(!passable(s,l,next))break;
+   p=next;path.push(p);const nextId=l.roomAt[key(p)];
+   if(!nextId&&!passage&&id){out.push({id:`${d}_PASSAGE`,dir:d,to:'passage',path:path.slice()});passage=true;}
+   if(nextId&&nextId!==id){const target=l.rooms.find(x=>x.id===nextId)!;if(same(p,target.center)){out.push({id:`${d}_ROOM`,dir:d,to:'room',path:path.slice()});break;}}
+  }
+ }
+ return out;
+}
+export function availableActions(s:State):string[]{
+ const l=layout(s.seed,s.floor),a=routes(s).map(r=>r.id);
+ if(s.floor>1&&same(s.pos,l.up))a.push('UP');if(s.floor<20&&same(s.pos,l.down))a.push('DOWN');
+ for(const d of dirs){const k=key(add(s.pos,DIR[d]));if(l.tiles[k]==='Ｄ')a.push(`${s.floors[String(s.floor)]?.doors[k]==='closed'?'OPEN':'CLOSE'}_${d}`);}
+ return a;
+}
+export function applyNarrativeAction(s:State,action:unknown):State{
+ if(action==='STAY')return {...s,last:'No spatial change.'};
+ if(typeof action!=='string'||!availableActions(s).includes(action))return {...s,last:'Map update rejected: unavailable action. Position preserved.'};
+ if(action==='UP'||action==='DOWN')return stairs(s,action==='UP'?'up':'down');
+ const doorAction=action.match(/^(OPEN|CLOSE)_([NESW])$/);if(doorAction)return door(s,doorAction[2] as Dir,doorAction[1]==='OPEN');
+ const r=routes(s).find(x=>x.id===action)!;const t=clone(s),l=layout(t.seed,t.floor);
+ for(const p of r.path){if(!passable(t,l,p)||Math.abs(p.x-t.pos.x)+Math.abs(p.y-t.pos.y)!==1)return {...s,last:'Map update rejected: blocked route.'};t.pos={...p};reveal(t,l);}
+ t.last=`Moved ${r.dir} to ${r.to==='room'?(roomId(t)??'room'):'passage'}.`;return t;
+}
+// Only an explicit, turn-bound suffix from the model may move the engine.
+export function syncNarrative(s:State,content:string):{state:State;modifiedMessage:string|null}{
+ const tags=[...content.matchAll(/\[\[MAP_UPDATE\]\]([\s\S]*?)\[\[\/MAP_UPDATE\]\]/g)];
+ const narrative=s.last.startsWith('Narrative input');
+ if(!tags.length)return {state:narrative?{...s,last:'No map update received from AI; position preserved.'}:s,modifiedMessage:null};
+ const visible=content.replace(/\[\[MAP_UPDATE\]\][\s\S]*?\[\[\/MAP_UPDATE\]\]/g,'').trim();let t=s;
+ try{if(tags.length!==1)throw Error('multiple updates');const u:unknown=JSON.parse(tags[0][1]);if(!u||typeof u!=='object'||Array.isArray(u))throw Error('invalid');const v=u as Record<string,unknown>;
+  if(v.turn!==s.turn)throw Error('wrong turn');
+  if(narrative)t=applyNarrativeAction(s,v.action);
+  // Preserve v3 environmental room memory; never move twice after a manual command.
+  if(!t.last.startsWith('Map update rejected')&&(narrative||/^(Moved [1-9]|Entered floor|Dungeon entered)/.test(t.last))&&Array.isArray(v.notes)&&v.notes.length<=3&&v.notes.every(x=>typeof x==='string'))t=recordNotes(t,v.notes);
+ }catch{if(narrative)t={...s,last:'Invalid map update; position preserved.'};}
+ return {state:t,modifiedMessage:visible||null};
+}
+export type VisibleTile={x:number;y:number;tile:Tile;closed:boolean;room:string|null};
+export function graphicalMap(s:State,overview=false):{x:number;y:number;width:number;height:number;tiles:VisibleTile[]}{
+ const l=layout(s.seed,s.floor),f=s.floors[String(s.floor)];
+ const all=Object.keys(f?.seen??{}).filter(k=>!!l.tiles[k]).map(k=>{const [x,y]=k.split(',').map(Number);return{x,y,tile:l.tiles[k],closed:f.doors[k]==='closed',room:l.roomAt[k]??null};});
+ const list=overview?all:all.filter(p=>Math.abs(p.x-s.pos.x)<=12&&Math.abs(p.y-s.pos.y)<=12);
+ const xs=[s.pos.x,...list.map(p=>p.x)],ys=[s.pos.y,...list.map(p=>p.y)];
+ const minX=Math.min(...xs)-1,minY=Math.min(...ys)-1,maxX=Math.max(...xs)+1,maxY=Math.max(...ys)+1;
+ const w=Math.max(9,maxX-minX+1),h=Math.max(9,maxY-minY+1);
+ return{x:minX-Math.floor((w-(maxX-minX+1))/2),y:minY-Math.floor((h-(maxY-minY+1))/2),width:w,height:h,tiles:list};
+}
