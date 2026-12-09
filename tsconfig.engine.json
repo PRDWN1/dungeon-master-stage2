@@ -1,1 +1,1 @@
-{"compilerOptions":{"target":"ES2020","module":"CommonJS","strict":true,"outDir":"dist-engine","rootDir":"src","skipLibCheck":true},"include":["src/engine.ts"]}
+{"compilerOptions":{"target":"ES2020","module":"CommonJS","strict":true,"outDir":"dist-engine","rootDir":"src","skipLibCheck":true},"include":["src/engine.ts","src/native.ts"]}

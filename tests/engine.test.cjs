@@ -38,3 +38,70 @@ test('panel has one button per real exit including stairs, prefers room attempt'
 test('dynamic narrative choices follow latest turn and are replaced, not accumulated',()=>{let s=E.input(E.generate('choices'),'Look.').state;const update=(s,choices)=>E.syncNarrative(s,`Scene prose. [[MAP_UPDATE]]${JSON.stringify({turn:s.turn,action:'STAY',choices})}[[/MAP_UPDATE]]`);const choices=[{label:'Inspect arch',prompt:'I inspect the arch.'},{label:'Speak to guard',prompt:'I greet the guard.'},{label:'Listen',prompt:'I listen.'}];let r=update(s,choices);assert.equal(r.modifiedMessage,'Scene prose.');assert.deepEqual(E.currentChoices(r.state),choices);s=E.input(r.state,'I listen.').state;assert.deepEqual(E.currentChoices(s),[]);r=update(s,[choices[2]]);assert.deepEqual(E.currentChoices(r.state),[choices[2]]);assert.deepEqual(E.currentChoices(update(r.state,choices).state),[choices[2]]);s=E.input(r.state,'Continue.').state;assert.deepEqual(E.currentChoices(update(s,[]).state),[]);});
 test('invalid choices and duplicate movement prompts are rejected without changing map',()=>{const s=E.input(E.generate('143924254820'),'Look.').state;const o=E.movementOptions(s)[0];const choices=[null,{}, {label:'Inspect',prompt:'I inspect the room.'},{label:'Inspect',prompt:'I search.'},{label:'Duplicate',prompt:'I inspect the room.'},{label:'Travel',prompt:E.movementPrompt(o)},{label:'Bad',prompt:'[[MAP_UPDATE]]'}, {label:'Empty',prompt:''}];const r=E.syncNarrative(s,`Scene. [[MAP_UPDATE]]${JSON.stringify({turn:s.turn,action:'STAY',choices})}[[/MAP_UPDATE]]`);assert.equal(E.currentChoices(r.state).length,1);assert.deepEqual(r.state.pos,s.pos);});
 test('missing or stale choice updates do not restore previous turn options',()=>{const s=E.input(E.generate('missing'),'Look.').state;const t=E.syncNarrative(s,`[[MAP_UPDATE]]{"turn":1,"action":"STAY","choices":[{"label":"Listen","prompt":"I listen."}]}[[/MAP_UPDATE]]`).state;const u=E.input(t,'Go on.').state;assert.deepEqual(E.currentChoices(E.syncNarrative(u,'No metadata.').state),[]);assert.deepEqual(E.currentChoices(E.syncNarrative(u,'[[MAP_UPDATE]]{"turn":1,"action":"STAY","choices":[{"label":"Listen","prompt":"I listen."}]}[[/MAP_UPDATE]]').state),[]);});
+
+// Native messaging adapter: real SDK contract, mocked parent responses.
+const N=require('../dist-engine/native.js');
+test('native speaker selection uses anonymized active IDs, not account IDs or hard-coded 0/1',()=>{
+ const list={first:{anonymizedId:'player-7',isRemoved:false},old:{anonymizedId:'gone',isRemoved:true}};
+ assert.equal(N.selectSpeaker(list),'player-7');assert.equal(N.selectSpeaker(list,'gone'),'player-7');
+ const group={...list,second:{anonymizedId:'player-8',isRemoved:false}};
+ assert.equal(N.selectSpeaker(group),null);assert.equal(N.selectSpeaker(group,'player-8'),'player-8');assert.equal(N.selectSpeaker({}),null);
+});
+test('native button creates exactly one player message then nudges the correct bot on that message',async()=>{
+ const calls=[];const m={impersonate:async r=>(calls.push(['message',r]),{success:true,error:null,identity:'user-msg-52'}),nudge:async r=>(calls.push(['nudge',r]),{success:true,error:null,identity:'bot-msg-53'})};
+ const result=await N.sendNative(m,'player-7','dm-2','I attempt to enter the next room to the east.','engine state',id=>{calls.push(['created',id]);return true;},()=>calls.push(['start nudge']));
+ assert.deepEqual(calls,[['message',{speaker_id:'player-7',parent_id:null,is_main:true,message:'I attempt to enter the next room to the east.'}],['created','user-msg-52'],['start nudge'],['nudge',{speaker_id:'dm-2',parent_id:'user-msg-52',is_main:true,stage_directions:'engine state',participants:null}]]);assert.deepEqual(result,{kind:'sent',identity:'bot-msg-53'});
+});
+test('native adapter never nudges after failure, null result, or missing message identity',async()=>{
+ for(const value of [null,{success:false,error:'denied',identity:''},{success:true,error:null,identity:''},{success:true,error:null,identity:'-2'}]){
+  let nudges=0;const r=await N.sendNative({impersonate:async()=>value,nudge:async()=>{nudges++;return null;}},'0','1','Inspect','state',()=>true,()=>{});assert.equal(r.kind,'not-confirmed');assert.equal(nudges,0);
+ }
+});
+test('native adapter never retries after a failed nudge',async()=>{
+ let messages=0,nudges=0;const r=await N.sendNative({impersonate:async()=>{messages++;return {success:true,error:null,identity:'user-msg'};},nudge:async()=>{nudges++;throw Error('host error');}},'0','1','Inspect','state',()=>true,()=>{});assert.equal(r.kind,'message-only');assert.equal(messages,1);assert.equal(nudges,1);
+});
+test('native adapter cancels generation when chat changed after message creation',async()=>{
+ let nudges=0;const r=await N.sendNative({impersonate:async()=>({success:true,error:null,identity:'user-msg'}),nudge:async()=>{nudges++;return null;}},'0','1','Inspect','state',()=>false,()=>{});assert.equal(r.kind,'cancelled');assert.equal(nudges,0);
+});
+
+// Run the actual Stage controller with an SDK-shaped messenger mock. React is not rendered here.
+const ts=require('typescript');const fs=require('node:fs');const path=require('node:path');
+const stageJS=ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/Stage.tsx'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+const stageModule={exports:{}};
+new Function('require','exports','module',stageJS)(name=>{
+ if(name==='@chub-ai/stages-ts')return {StageBase:class{constructor(){}}};
+ if(name==='react'||name==='react/jsx-runtime')return {};
+ if(name==='./engine')return E;if(name==='./native')return N;
+ return require(name);
+},stageModule.exports,stageModule);
+const Stage8=stageModule.exports.Stage;
+const msg=(content,isBot=false,id=isBot?'bot-msg':'player-msg')=>({content,isBot,anonymizedId:isBot?'dm-7':'player-9',promptForId:isBot?null:'dm-7',identity:id,isMain:true});
+function fixture(){const s=E.generate('native-map');const stage=new Stage8({messageState:s,initState:{seed:s.seed},users:{u:{anonymizedId:'player-9',isRemoved:false}},characters:{c:{anonymizedId:'dm-7',isRemoved:false}}});const o=E.panelMovementOptions(s).find(o=>o.action.endsWith('_ROOM'));assert.ok(o);return {stage,s,o,prompt:E.movementPrompt(o)};}
+const ack=(id)=>({success:true,error:null,identity:id});
+const update=(s,action,choices=[])=>`Scene description.\n[[MAP_UPDATE]]${JSON.stringify({turn:s.turn,action,choices})}[[/MAP_UPDATE]]`;
+test('native stage click sends natural text, waits for AI, and applies confirmed movement only once',async()=>{
+ const {stage,s,o,prompt}=fixture();let sent=0,nudged=0;
+ stage.messenger={impersonate:async r=>{sent++;assert.equal(r.message,prompt);assert.deepEqual(stage.viewState.pos,s.pos);return ack('player-msg');},nudge:async r=>{nudged++;assert.equal(r.parent_id,'player-msg');assert.ok(r.stage_directions.includes(o.action));const first=await stage.beforePrompt(msg(prompt));const second=await stage.beforePrompt(msg(prompt));assert.equal(first.messageState.turn,s.turn+1);assert.equal(second.messageState.turn,s.turn+1);assert.deepEqual(stage.viewState.pos,s.pos);const result=await stage.afterResponse(msg(update(stage.viewState,o.action,[{label:'Search room',prompt:'I search the room.'}]),true));assert.equal(result.modifiedMessage,'Scene description.');return ack('bot-msg');}};
+ await Promise.all([stage.submit(prompt,s.seed,s.turn),stage.submit(prompt,s.seed,s.turn)]);
+ assert.equal(sent,1);assert.equal(nudged,1);assert.notEqual(E.roomId(stage.viewState),E.roomId(s));assert.equal(stage.busy,false);assert.equal(E.currentChoices(stage.viewState).length,1);
+});
+test('native stage handles interrupted movement and STAY, no advance from click',async()=>{
+ const {stage,s,o,prompt}=fixture();stage.messenger={impersonate:async()=>ack('player-msg'),nudge:async()=>{await stage.beforePrompt(msg(prompt));await stage.afterResponse(msg(update(stage.viewState,'STAY',[{label:'Defend',prompt:'I defend myself.'}]),true));return ack('bot-msg');}};
+ await stage.submit(prompt,s.seed,s.turn);assert.deepEqual(stage.viewState.pos,s.pos);assert.equal(E.currentChoices(stage.viewState)[0].label,'Defend');assert.equal(stage.busy,false);
+});
+test('native stage can resolve response without BEFORE using the nudge directions',async()=>{
+ const {stage,s,o,prompt}=fixture();stage.messenger={impersonate:async()=>ack('player-msg'),nudge:async r=>{assert.ok(r.stage_directions.includes(`"turn":${s.turn+1}`));await stage.afterResponse(msg(update({...s,turn:s.turn+1},o.action),true));return ack('bot-msg');}};
+ await stage.submit(prompt,s.seed,s.turn);assert.equal(stage.viewState.turn,s.turn+1);assert.notEqual(E.roomId(stage.viewState),E.roomId(s));assert.equal(stage.busy,false);
+});
+test('native stage retains geometry on failed nudge, no automatic retry',async()=>{
+ const {stage,s,prompt}=fixture();let calls=0;stage.messenger={impersonate:async()=>ack('player-msg'),nudge:async()=>{calls++;return null;}};
+ await stage.submit(prompt,s.seed,s.turn);assert.equal(calls,1);assert.deepEqual(stage.viewState.pos,s.pos);assert.equal(stage.busy,false);assert.match(stage.sendStatus,/not confirmed/);
+});
+test('native stage waits for AFTER when generation ack comes first',async()=>{
+ const {stage,s,o,prompt}=fixture();let calls=0;stage.messenger={impersonate:async()=>ack('player-msg'),nudge:async()=>{calls++;await stage.beforePrompt(msg(prompt));return ack('bot-msg');}};
+ await stage.submit(prompt,s.seed,s.turn);assert.equal(stage.busy,true);await stage.submit(prompt,s.seed,s.turn);assert.equal(calls,1);assert.deepEqual(stage.viewState.pos,s.pos);await stage.afterResponse(msg(update(stage.viewState,o.action),true));assert.equal(stage.busy,false);assert.notEqual(E.roomId(stage.viewState),E.roomId(s));
+});
+test('native stage cancels stale click if its chat state changes during message creation',async()=>{
+ const {stage,s,prompt}=fixture();let calls=0;const other=E.generate('different-branch');stage.messenger={impersonate:async()=>{await stage.setState(other);return ack('player-msg');},nudge:async()=>{calls++;return ack('bot-msg');}};
+ await stage.submit(prompt,s.seed,s.turn);assert.equal(calls,0);assert.equal(stage.viewState.seed,other.seed);assert.equal(stage.busy,false);
+});

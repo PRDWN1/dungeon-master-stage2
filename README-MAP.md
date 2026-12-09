@@ -1,15 +1,21 @@
-# Dungeon Map Stage V7 — dynamic movement and action buttons
+# Dungeon Map Stage V8 — Native Send
 
-Complete update overlay for the registered Dungeon Map Stage (PRDWN1/dungeon-master-stage2). Upload the contents over V5.1 or V6; no intermediate update required. Keep existing public/chub_meta.yaml, registered extension_id, deploy workflow, package files and token. Run Publish Dungeon Map Stage.
+Complete update overlay for the registered Dungeon Map Stage (PRDWN1/dungeon-master-stage2). Upload the contents over V5.1, V6 or V7; no intermediate update required. Keep existing public/chub_meta.yaml, registered extension_id, deploy workflow, package files and token. Run Publish Dungeon Map Stage.
 
-## Panel
+## Native buttons
 
-- One movement button per available compass exit and applicable stairs, derived from the fixed map. When a corridor leads to a reachable next room, the single button requests traversal, which can still stop at the entrance. No separate entrance/room buttons for the same exit.
-- Actions & dialogue buttons come from the latest AI response's structured MAP_UPDATE choices list. Zero options is valid. Choices clear when the next input begins, and are replaced rather than accumulated. The engine validates data, drops duplicate labels/prompts and exact duplicates of known movement prompts, with a defensive maximum of 32 entries. No fixed menu. AI is instructed to omit duplicate visible menus and keep prose natural. It must comply with the structured protocol; if no valid metadata arrives, narrative choices are not invented.
-- Every selection prepares a natural chat prompt, tries to copy it, and offers a read-only text field for manual copying if clipboard access is denied. Paste and send using Chub's normal composer. Native automatic send is not implemented or verified: use the previously provided inspect-chub-sdk.yml separately to collect the installed SDK for analysis.
-- The map never advances simply because a button was clicked. The DM adjudicates the attempt; the engine validates a turn-bound update. STAY preserves location; the requested action advances only along a valid geometric route, or stops at its corridor entrance. The model must correctly report whether movement succeeded; combat is not independently simulated by the map. Movement is discretized to room centers/corridor entrances and stairs.
-- Existing seed, geometry, exploration and panel controls remain compatible. No new registration is needed.
+The supplied SDK inspection archive contains @chub-ai/stages-ts 0.3.7. Its StageBase exposes `messenger`; dist/types/messaging/service.d.ts and dist/services/messaging-service.js define the production methods `impersonate` and `nudge`. A click creates one player message with `impersonate`, then asks the Dungeon Master to respond to that message with `nudge`. IDs are selected from active anonymized user/character IDs (or the most recent matching speaker in a multi-participant chat). No clipboard, local server or new registration. A failed or uncertain send is never retried automatically: check the visible chat first. The panel disables concurrent selections during an outstanding request. If the host acknowledges generation but does not call afterResponse, refresh the chat before sending another selection.
+
+## Panel and state
+
+- One movement button per reachable compass exit or applicable stairs. The movement is an attempt, not a pre-authorized relocation. The model may resolve it as STAY, the matching corridor entrance, or the requested destination. The engine rejects invalid or different routes. The map only advances when a valid turn-bound MAP_UPDATE confirms the movement. Combat resolution is performed by the DM, not independently simulated by the map.
+- Actions & dialogue buttons come from the latest AI response's structured MAP_UPDATE choices list. Zero options is valid. Choices clear when the next input begins, and are replaced rather than accumulated. The model must comply with the structured protocol. Existing map geometry, seed, exploration, room memory and controls remain compatible. The model is instructed to leave ordinary descriptions in prose and avoid duplicate action menus.
+- The Stage injects the protocol in stageDirections; the nudge also includes the prepared instructions to support hosts that omit BEFORE. The controller handles repeated matching BEFORE calls without incrementing the turn twice. Native request sequencing is tested with mocks, not against the actual Chub host. SDK response timing and callback payloads may vary; live testing is required.
 
 ## Verification
 
-30/30 engine tests passed locally, including dynamic button counts, replacing actions each turn, duplicate and invalid input handling, stale responses, blocked attempts and persistence. Chub SDK/React build, rendered buttons, model adherence, clipboard behavior and any native automatic submit capability remain to be verified on Chub. MAP-PROMPT.txt is an optional integration instruction; the Stage also injects the protocol via stageDirections.
+41/41 local tests passed: 30 existing engine tests, five messaging-adapter tests and six Stage-controller tests using mocked SDK calls. The adapter type-checks against the exact SDK declarations supplied in chub-sdk-inspection.zip. The full React/SDK build and production behavior remain to be verified by GitHub Actions and Chub. No changes were made to the user's repository or registered Stage. MAP-PROMPT.txt is optional integration guidance.
+
+## Live test
+
+After successful deployment, refresh the chat and confirm the panel displays v8. Click one valid movement or narrative button once. Verify the player message appears in the chat and the DM responds without manual paste/Send. If the DM prevents movement, verify the map remains at the correct position. If the response includes a valid MAP_UPDATE, choices and position update. If no update arrives, the engine preserves position. If sending fails, capture the panel error and browser console without credentials.
