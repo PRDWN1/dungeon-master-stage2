@@ -5,7 +5,8 @@ export type Tile = 'Ｏ'|'－'|'｜'|'＋'|'Ｄ'|'Ｓ';
 export type Room = {id:string;center:Pos;tiles:string[]};
 export type Layout = {tiles:Record<string,Tile>;rooms:Room[];roomAt:Record<string,string>;up:Pos;down:Pos};
 export type FloorState = {seen:Record<string,true>;visited:Record<string,true>;doors:Record<string,'open'|'closed'>;notes:Record<string,string[]>};
-export type State = {v:1;seed:string;started:boolean;floor:number;pos:Pos;floors:Record<string,FloorState>;turn:number;last:string};
+export type NarrativeChoice = {label:string;prompt:string};
+export type State = {v:1;seed:string;started:boolean;floor:number;pos:Pos;floors:Record<string,FloorState>;turn:number;last:string;requestedAction?:string;choices?:NarrativeChoice[];choicesTurn?:number};
 export const DIR:Record<Dir,Pos>={N:{x:0,y:-1},E:{x:1,y:0},S:{x:0,y:1},W:{x:-1,y:0}};
 const dirs:Dir[]=['N','E','S','W'];
 const key=(p:Pos)=>`${p.x},${p.y}`;
@@ -42,10 +43,18 @@ function compact(s:string):string{return s.replace(/\s+/g,' ').trim().slice(0,18
 export function recordNotes(s:State,notes:string[]):State {const t=clone(s),id=roomId(t);if(!id)return t;const list=current(t).notes[id]??[];for(const v of notes.slice(0,3)){const n=compact(v);if(n&&!list.includes(n)&&list.length<12)list.push(n);}current(t).notes[id]=list;return t;}
 export function map(s:State,radius=10):string {if(!s.started)return 'Not started';const l=layout(s.seed,s.floor),f=s.floors[String(s.floor)];radius=Math.max(2,Math.min(32,radius));const lines:string[]=[];for(let y=s.pos.y-radius;y<=s.pos.y+radius;y++){let line='';for(let x=s.pos.x-radius;x<=s.pos.x+radius;x++){const k=key({x,y});line+=x===s.pos.x&&y===s.pos.y?'Ｘ':!f?.seen[k]?'８':l.tiles[k]==='Ｄ'&&f.doors[k]==='closed'?'＃':l.tiles[k]??'８';}lines.push(line);}return lines.join('\n');}
 const direction=(v:string):Dir|undefined=>({N:'N',NORTH:'N',E:'E',EAST:'E',S:'S',SOUTH:'S',W:'W',WEST:'W'} as Record<string,Dir>)[v.toUpperCase()];
-export function input(state:State,message:string):{state:State;command:boolean}{let s=clone(state);s.turn++;s.last='Narrative input; no engine movement or state change.';const text=message.trim();const selection=text.match(/^(?:MOVE\s+)?([NESW][12]|UP|DOWN)$/i);if(selection){const code=selection[1].toUpperCase(),option=movementOptions(s).find(o=>o.code===code);if(!option)return {state:{...s,last:`Map selection ${code} rejected: not available here.`},command:true};s=applyNarrativeAction(s,option.action);s.last+=` [Map selection ${code}]`;return {state:s,command:true};}const m=text.match(/^\/(\w+)(?:\s+([\s\S]*))?$/);const shortcut=text.match(/^(?:GO|RETURN) (NORTH|EAST|SOUTH|WEST)$/i);if(!m&&!shortcut)return {state:s,command:false};const cmd=shortcut?'go':m![1].toLowerCase(),arg=shortcut?shortcut[1]:m![2]??'',parts=arg.trim().split(/\s+/);const d=direction(parts[0]??'');
+export function input(state:State,message:string):{state:State;command:boolean}{let s=clone(state);s.turn++;delete s.requestedAction;delete s.choices;delete s.choicesTurn;s.last='Narrative input; no engine movement or state change.';const text=message.trim();
+ const selection=text.match(/^(?:MOVE\s+)?([NESW][12]|UP|DOWN)$/i);
+ const options=movementOptions(s);
+ const option=selection?options.find(o=>o.code===selection[1].toUpperCase()):options.find(o=>movementPrompt(o).toLowerCase()===text.toLowerCase());
+ if(option){s.requestedAction=option.action;return {state:s,command:false};}
+ if(selection||isMovementPrompt(text)){s.requestedAction='STAY';s.last='Narrative input; requested route unavailable. Position preserved.';return {state:s,command:false};}
+ // Old travel commands must also be adjudicated by the DM, never move first.
+ if(/^\/(?:go|up|down)(?:\s|$)/i.test(text)||/^(?:GO|RETURN) (?:NORTH|EAST|SOUTH|WEST)$/i.test(text))return {state:s,command:false};
+ const m=text.match(/^\/(\w+)(?:\s+([\s\S]*))?$/);const shortcut=text.match(/^(?:GO|RETURN) (NORTH|EAST|SOUTH|WEST)$/i);if(!m&&!shortcut)return {state:s,command:false};const cmd=shortcut?'go':m![1].toLowerCase(),arg=shortcut?shortcut[1]:m![2]??'',parts=arg.trim().split(/\s+/);const d=direction(parts[0]??'');
  switch(cmd){case 'start':s=begin(s,arg);s.turn=state.turn+1;break;case 'go':s=d?move(s,d,parts[1]===undefined?1:Number(parts[1])):{...s,last:'Usage: /go N|E|S|W [1–12]'};break;case 'up':case 'down':s=stairs(s,cmd);break;case 'open':case 'close':s=d?door(s,d,cmd==='open'):{...s,last:'Specify adjacent direction.'};break;case 'note':s=recordNotes(s,[arg]);s.last=roomId(s)?'Room note recorded (maximum 12 per room).':'No current room.';break;case 'recall':{const id=arg.trim().toUpperCase(),match=id.match(/^F(\d+)R(\d+)$/),f=match?s.floors[match[1]]:undefined;s.last=f?.visited[id]?`${id}: ${(f.notes[id]??[]).join(' | ')||'Visited; no notes.'}`:'Room not previously visited.';break;}case 'map':case 'look':s.last=`${cmd} requested; no world time advancement required.`;break;default:s.last='Unknown command. /start /go /up /down /open /close /note /recall /map /look';}
  return {state:s,command:true};}
-export function context(s:State):string {if(!s.started)return `Dungeon Stage not started. Complete character creation, then ask for /start [optional seed]. Do not invent a dungeon map yet. Last command: ${s.last}`;const l=layout(s.seed,s.floor),id=roomId(s),f=s.floors[String(s.floor)],known=Object.keys(f.visited),notes=id?f.notes[id]??[]:[],adj=dirs.filter(d=>passable(s,l,add(s.pos,DIR[d])));return JSON.stringify({seed:s.seed,floor:s.floor,pos:s.pos,room:id,adjacentTiles:adj,closedDoors:dirs.filter(d=>{const k=key(add(s.pos,DIR[d]));return l.tiles[k]==='Ｄ'&&f.doors[k]==='closed'}),stairs:same(s.pos,l.up)&&s.floor>1?'up':same(s.pos,l.down)&&s.floor<20?'down':null,visited:known.length,roomNotes:notes,last:s.last,turn:s.turn,actions:availableActions(s),movement:movementOptions(s).map(o=>({code:o.code,action:o.action,label:o.label}))});}
+export function context(s:State):string {if(!s.started)return `Dungeon Stage not started. Complete character creation, then ask for /start [optional seed]. Do not invent a dungeon map yet. Last command: ${s.last}`;const l=layout(s.seed,s.floor),id=roomId(s),f=s.floors[String(s.floor)],known=Object.keys(f.visited),notes=id?f.notes[id]??[]:[],adj=dirs.filter(d=>passable(s,l,add(s.pos,DIR[d])));return JSON.stringify({seed:s.seed,floor:s.floor,pos:s.pos,room:id,adjacentTiles:adj,closedDoors:dirs.filter(d=>{const k=key(add(s.pos,DIR[d]));return l.tiles[k]==='Ｄ'&&f.doors[k]==='closed'}),stairs:same(s.pos,l.up)&&s.floor>1?'up':same(s.pos,l.down)&&s.floor<20?'down':null,visited:known.length,roomNotes:notes,last:s.last,turn:s.turn,requestedAction:s.requestedAction,actions:availableActions(s),movement:movementOptions(s).map(o=>({code:o.code,action:o.action,label:o.label}))});}
 
 // A named route is derived from the fixed geometry, never from model-supplied coordinates.
 export type Route={id:string;dir:Dir;to:'passage'|'room';path:Pos[]};
@@ -90,6 +99,49 @@ export function movementOptions(s:State):MovementOption[]{
  if(s.floor<20&&same(s.pos,l.down))out.push({code:'DOWN',action:'DOWN',label:'Descend stairs',anchor:s.pos,dir:null});
  return out;
 }
+// One visible button per exit direction; full-room attempts can stop in the passage.
+export function panelMovementOptions(s:State):MovementOption[]{
+ const byExit=new Map<string,MovementOption>();
+ for(const o of movementOptions(s)){
+  const key=o.dir??o.code;
+  if(!byExit.has(key)||o.action.endsWith('_ROOM'))byExit.set(key,o);
+ }
+ return [...byExit.values()].map(o=>({...o,label:o.dir?`Explore ${compass[o.dir].toLowerCase()} exit`:o.label}));
+}
+// Never invent or keep actions from an earlier response. These are suggestions, not game state.
+export function currentChoices(s:State):NarrativeChoice[]{return s.choicesTurn===s.turn?s.choices??[]:[];}
+export function validateChoices(s:State,value:unknown):NarrativeChoice[]{
+ if(!Array.isArray(value))return [];
+ const seen=new Set<string>(),out:NarrativeChoice[]=[];
+ for(const entry of value.slice(0,32)){
+  if(!entry||typeof entry!=='object'||Array.isArray(entry))continue;
+  const {label,prompt}=entry as Record<string,unknown>;
+  if(typeof label!=='string'||typeof prompt!=='string')continue;
+  const l=label.replace(/\s+/g,' ').trim(),p=prompt.replace(/\s+/g,' ').trim();
+  if(!l||!p||l.length>100||p.length>360||/[<>]|\[\[|\]\]/.test(l+p)||p.startsWith('/'))continue;
+  if(isMovementPrompt(p)||/^(?:MOVE\s+)?(?:[NESW][12]|UP|DOWN)$/i.test(p)||movementOptions(s).some(o=>o.label.toLowerCase()===l.toLowerCase())||panelMovementOptions(s).some(o=>o.label.toLowerCase()===l.toLowerCase()))continue;
+  const lk=l.toLowerCase(),pk=p.toLowerCase();if(seen.has('l:'+lk)||seen.has('p:'+pk))continue;
+  seen.add('l:'+lk);seen.add('p:'+pk);out.push({label:l,prompt:p});
+ }
+ return out;
+}
+// Recognize old copied prompts even when their route is no longer available.
+function isMovementPrompt(text:string):boolean {
+ return /^I attempt to (?:enter the (?:northern|eastern|southern|western) passage|enter the next room to the (?:north|east|south|west)|(?:ascend|descend) the stairs)\.$/i.test(text);
+}
+// A movement button prepares ordinary prose, not a pre-authorized movement.
+export function movementPrompt(o:MovementOption):string {
+ if(o.action==='UP')return 'I attempt to ascend the stairs.';
+ if(o.action==='DOWN')return 'I attempt to descend the stairs.';
+ const d=o.dir?compass[o.dir].toLowerCase():'';
+ return o.action.endsWith('_PASSAGE')?`I attempt to enter the ${d}ern passage.`:`I attempt to enter the next room to the ${d}.`;
+}
+export function requestedActionAllowed(s:State,action:unknown):boolean {
+ const r=s.requestedAction;
+ if(!r||action==='STAY'||action===r)return true;
+ // A room-bound attempt may end at the mouth of that same corridor.
+ return r.endsWith('_ROOM')&&action===r.replace('_ROOM','_PASSAGE')&&availableActions(s).includes(action as string);
+}
 export function applyNarrativeAction(s:State,action:unknown):State{
  if(action==='STAY')return {...s,last:'No spatial change.'};
  if(typeof action!=='string'||!availableActions(s).includes(action))return {...s,last:'Map update rejected: unavailable action. Position preserved.'};
@@ -107,9 +159,11 @@ export function syncNarrative(s:State,content:string):{state:State;modifiedMessa
  const visible=content.replace(/\[\[MAP_UPDATE\]\][\s\S]*?\[\[\/MAP_UPDATE\]\]/g,'').trim();let t=s;
  try{if(tags.length!==1)throw Error('multiple updates');const u:unknown=JSON.parse(tags[0][1]);if(!u||typeof u!=='object'||Array.isArray(u))throw Error('invalid');const v=u as Record<string,unknown>;
   if(v.turn!==s.turn)throw Error('wrong turn');
-  if(narrative)t=applyNarrativeAction(s,v.action);
+  if(s.choicesTurn===s.turn)return {state:s,modifiedMessage:visible||null};
+  if(narrative)t=requestedActionAllowed(s,v.action)?applyNarrativeAction(s,v.action):{...s,last:'Map update rejected: action differs from requested route. Position preserved.'};
   // Preserve v3 environmental room memory; never move twice after a manual command.
   if(!t.last.startsWith('Map update rejected')&&(narrative||/^(Moved [1-9]|Entered floor|Dungeon entered)/.test(t.last))&&Array.isArray(v.notes)&&v.notes.length<=3&&v.notes.every(x=>typeof x==='string'))t=recordNotes(t,v.notes);
+  t={...t,choicesTurn:s.turn,choices:validateChoices(t,v.choices)};
  }catch{if(narrative)t={...s,last:'Invalid map update; position preserved.'};}
  return {state:t,modifiedMessage:visible||null};
 }

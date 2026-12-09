@@ -2,12 +2,12 @@ import {useState,useSyncExternalStore} from 'react';
 import type {ReactElement,CSSProperties} from 'react';
 import {StageBase, StageResponse, InitialData, Message} from '@chub-ai/stages-ts';
 import {LoadResponse} from '@chub-ai/stages-ts/dist/types/load';
-import {State, ensureStarted, generate, input, context, roomId, graphicalMap, syncNarrative, availableActions, movementOptions, DIR} from './engine';
+import {State, ensureStarted, generate, input, context, roomId, graphicalMap, syncNarrative, panelMovementOptions, currentChoices, movementPrompt, DIR} from './engine';
 type Init = {seed:string};
 type Chat = Record<string,never>;
 type Config = {seed?:string};
 const randomSeed=()=>String(Math.floor(Math.random()*1e12)).padStart(12,'0');
-const RULES=`DUNGEON MAP STAGE: Engine state is authoritative for geography, position, doors and stairs. No second map, no invented exits. Interpret the player's free text or numbered choice in context. During character creation, conversation, inspection or failed movement, stay in place. For confirmed travel choose exactly one available action from the supplied actions list: N/E/S/W_ROOM enters the next connected room; N/E/S/W_PASSAGE enters the corridor mouth only; UP/DOWN uses actual stairs; OPEN/CLOSE changes an adjacent door. STAY is always valid. Offer only listed travel options, with explicit compass directions and their exact movement code from movement (e.g. [S1] Enter the south passage, [S2] Reach the next room south). Use these codes as the labels of travel choices, not a separate invented numbering scheme. Non-movement choices may still be numbered. Movement codes are relative to the CURRENT engine position; never reuse an old option. If you advance position using a narrative MAP_UPDATE, the listed codes describe the pre-move position: do not present them as onward routes in that same reply; the updated map will show the new codes. Keep player agency. If multiple exits are possible and the intent is ambiguous, ask which direction and STAY. Never narrate traversal beyond the selected destination. A bare movement code such as S1 is a direct map selection already processed by the engine before the prompt. If the selection succeeded, describe the resulting position; if rejected, explain that the route is unavailable. Never execute it again. If the engine last status shows a manually executed command, the action is already applied; narrate its result and use STAY. At the very end of every reply append exactly [[MAP_UPDATE]]{"turn":TURN,"action":"STAY"}[[/MAP_UPDATE]] replacing TURN with the supplied numeric turn and STAY with the selected action if movement actually succeeds. Optionally add a "notes" array of up to 3 short neutral environmental facts about the final room (no personal or intimate details). Do not output coordinates or arbitrary room IDs in the update. Do not print the ASCII map.\nENGINE STATE:\n`;
+const RULES=`DUNGEON MAP STAGE: The engine is authoritative for geometry, position, doors and stairs. The player's movement input is an ATTEMPT, never a completed action. Resolve current combat, obstacles, traps and events before moving. If prevented, use STAY; if the player reaches only the mouth of the intended corridor, use the matching PASSAGE action; use ROOM only on actually reaching the next room. For requestedAction, use only that action, STAY, or its matching PASSAGE if the request was ROOM. Never take a different route on the player's behalf. Interpret other free text normally. Use only actions listed in ENGINE STATE; no invented exits or geometry. For inspection, character creation, conversation, failed movement, or ambiguity, use STAY. Describe exits naturally in prose; the Stage panel supplies movement buttons. Do not print movement codes, travel menus or ASCII maps. Put all current non-travel interaction/dialogue/combat options in the choices array, not in the visible reply. Each choice is an object with a concise label and a natural first-person player attempt as prompt. Include exactly the distinct relevant choices for the situation after this reply (zero is valid); no quota, no invented travel options, no fixed inventory or status buttons unless relevant. A choice is a suggestion, not an accomplished action. Describe the scene in prose; no duplicated action menu in visible text. The player can always type their own message. For already processed non-travel commands, narrate their result and use STAY. At the end of every reply append exactly [[MAP_UPDATE]]{"turn":TURN,"action":"STAY","choices":[{"label":"Inspect the arch","prompt":"I inspect the arch."}]}[[/MAP_UPDATE]] with actual numeric turn, the confirmed available action and actual current choices (example only). Optionally add up to three short neutral environmental facts in "notes". No arbitrary coordinates or room IDs.\nENGINE STATE:\n`;
 const buttonStyle:CSSProperties={border:'1px solid #536b61',borderRadius:5,background:'#344f43',color:'#f0f3f1',padding:'8px 10px',cursor:'pointer',fontSize:12};
 const inputStyle:CSSProperties={display:'block',boxSizing:'border-box',width:'100%',minWidth:0,padding:8,border:'1px solid #45505b',borderRadius:5,background:'#101418',color:'#e4e6eb',fontFamily:'monospace',fontSize:13};
 export class Stage extends StageBase<Init,Chat,State,Config> {
@@ -45,10 +45,13 @@ export class Stage extends StageBase<Init,Chat,State,Config> {
 }
 function MapPanel({stage}:{stage:Stage}):ReactElement {
  useSyncExternalStore(stage.subscribe,stage.snapshot,stage.snapshot);
- const [overview,setOverview]=useState(false);const [draft,setDraft]=useState('');const [confirm,setConfirm]=useState<string|null>(null);
+ const [overview,setOverview]=useState(false);const [draft,setDraft]=useState('');const [confirm,setConfirm]=useState<string|null>(null);const [prepared,setPrepared]=useState<{text:string;turn:number;seed:string;copied:boolean}|null>(null);
  const s=stage.viewState;
+ const movement=panelMovementOptions(s), choices=currentChoices(s);
+ const prepare=async(text:string)=>{const selection={text,turn:s.turn,seed:s.seed,copied:false};setPrepared(selection);try{await navigator.clipboard.writeText(text);setPrepared(old=>old&&old.text===text&&old.turn===s.turn&&old.seed===s.seed?{...old,copied:true}:old);}catch{/* manual selection remains available */}};
+ const optionStyle:CSSProperties={...buttonStyle,display:'block',width:'100%',textAlign:'left',margin:'5px 0',background:'#17384b',borderColor:'#65b3d4'};
  return <div style={{background:'#111820',color:'#f4f6f8',padding:12,fontFamily:'system-ui,sans-serif',overflow:'auto',height:'100vh',width:'100%',boxSizing:'border-box',fontSize:13}}>
-  <h3 style={{margin:'0 0 12px'}}>Dungeon Map · v5.1</h3>
+  <h3 style={{margin:'0 0 12px'}}>Dungeon Map · v7</h3>
   <label style={{display:'block',marginBottom:4}}>Current seed</label>
   <input aria-label="Current seed" style={inputStyle} value={s.seed} readOnly onFocus={e=>e.currentTarget.select()}/>
   <label htmlFor="dungeon-new-seed" style={{display:'block',marginTop:10,marginBottom:4}}>New seed</label>
@@ -60,10 +63,14 @@ function MapPanel({stage}:{stage:Stage}):ReactElement {
   <MapGraphic state={s} overview={overview}/>
   <div style={{background:'#101820',padding:10,border:'1px solid #536575',borderRadius:6,marginBottom:8}}>
    <strong>Movement options</strong>
-   <div style={{fontSize:12,color:'#c4d2df',margin:'4px 0 8px'}}>Type the exact map code in chat. No slash needed.</div>
-   {movementOptions(s).length?movementOptions(s).map(o=><div key={o.code} style={{display:'flex',alignItems:'center',gap:8,margin:'5px 0'}}><strong style={{background:'#17384b',color:'#bce9ff',border:'1px solid #65b3d4',borderRadius:4,padding:'3px 6px',minWidth:36,textAlign:'center'}}>{o.code}</strong><span>{o.label}</span></div>):<div>No available movement routes.</div>}
+   {movement.map(o=><button key={o.code} type="button" style={optionStyle} onClick={()=>void prepare(movementPrompt(o))}>{o.label}</button>)}
+   {!movement.length&&<div>No available exits.</div>}
+   {choices.length>0&&<div style={{borderTop:'1px solid #536575',marginTop:10,paddingTop:10}}><strong>Actions &amp; dialogue</strong>{choices.map((o,i)=><button key={`${s.turn}:${i}`} type="button" style={{...optionStyle,background:'#344f43',borderColor:'#536b61'}} onClick={()=>void prepare(o.prompt)}>{o.label}</button>)}</div>}
+   <div style={{fontSize:11,color:'#c4d2df',margin:'8px 0 0'}}>Choose an action to prepare its chat prompt. The Dungeon Master resolves the attempt.</div>
+   {prepared&&prepared.seed===s.seed&&prepared.turn===s.turn&&<div style={{marginTop:8,padding:8,border:'1px solid #536575',borderRadius:5}}><div>{prepared.copied?'Prompt copied. Paste into chat and send.':'Copy the prepared prompt into chat and send.'}</div><textarea aria-label="Prepared movement prompt" readOnly value={prepared.text} onFocus={e=>e.currentTarget.select()} style={{...inputStyle,marginTop:6,resize:'vertical'}} rows={2}/><button type="button" style={{...buttonStyle,marginTop:6}} onClick={()=>setPrepared(null)}>Cancel</button></div>}
+
   </div>
-  <div style={{fontSize:12,background:'#101820',color:'#e8edf2',padding:8,borderRadius:6}}>Gold = player · Green = room · Gray = passage · Blue = stairs · Brown = door<br/>Available: {availableActions(s).map(x=>x.replace('_',' ')).join(' · ')||'None'}</div>
+  <div style={{fontSize:12,background:'#101820',color:'#e8edf2',padding:8,borderRadius:6}}>Gold = player · Green = room · Gray = passage · Blue = stairs · Brown = door</div>
   <p style={{background:'#101820',color:'#e8edf2',padding:8,borderRadius:6}}>{s.last}</p>
  </div>;
 }
@@ -72,11 +79,11 @@ function MapGraphic({state,overview}:{state:State;overview:boolean}):ReactElemen
  const m=graphicalMap(state,overview),u=24,w=m.width*u,h=m.height*u;
  const x=(v:number)=>(v-m.x)*u,y=(v:number)=>(v-m.y)*u;
  const cells=new Set(m.tiles.map(t=>`${t.x},${t.y}`));
- const options=movementOptions(state);
+ const options=panelMovementOptions(state);
  const labels=Array.from(new Set(options.map(o=>o.dir??o.code))).map(group=>{
   const os=options.filter(o=>(o.dir??o.code)===group),o=os[0];
   const d=o.dir?DIR[o.dir]:{x:0,y:-1};
-  const text=os.map(v=>v.code).join(' / '),width=Math.max(29,text.length*6.4+12);
+  const text=o.dir?({N:'North',E:'East',S:'South',W:'West'}[o.dir]):o.code==='UP'?'Up':'Down',width=Math.max(29,text.length*6.4+12);
   return {text,width,px:Math.min(w-width/2-3,Math.max(width/2+3,x(o.anchor.x)+u/2+d.x*21)),py:Math.min(h-13,Math.max(13,y(o.anchor.y)+u/2+d.y*21)),ax:x(o.anchor.x)+u/2,ay:y(o.anchor.y)+u/2};
  });
  return <svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label={`Dungeon floor ${state.floor}, player at ${state.pos.x}, ${state.pos.y}`} style={{display:'block',margin:'10px 0',maxHeight:480,border:'1px solid #536575',borderRadius:8,background:'#0a1018'}}>

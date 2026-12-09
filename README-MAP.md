@@ -1,18 +1,15 @@
-# Dungeon Map Stage V5.1 — labeled movement, streamlined panel
+# Dungeon Map Stage V7 — dynamic movement and action buttons
 
-Upload all files from this ZIP to the root of the existing dungeon-master-stage2 repository, replacing matching files. Keep the existing deployment workflow, package.json, yarn.lock, metadata, ID, and token. Run Publish Dungeon Map Stage on main. Refresh the Chub chat and verify the title says Dungeon Map · v5.1.
+Complete update overlay for the registered Dungeon Map Stage (PRDWN1/dungeon-master-stage2). Upload the contents over V5.1 or V6; no intermediate update required. Keep existing public/chub_meta.yaml, registered extension_id, deploy workflow, package files and token. Run Publish Dungeon Map Stage.
 
-## Changes
-- V5.1 removes the Optional navigation commands section from the panel. Legacy commands remain supported internally; movement labels are the primary UI.
-- Existing SVG map now labels visible exits with route codes such as S1 (enter south corridor) and S2 (reach next room south). Labels are anchored to discovered tiles, not hidden destinations. An explicit movement list under the map uses the same codes.
-- Sending a code as its own chat message (S1, S2, N1, N2, E1, E2, W1, W2, UP, DOWN when displayed) selects a route deterministically, without slash commands or dependence on the model's MAP_UPDATE. The engine executes the selected route before narration. Codes are case-insensitive, and unavailable selections preserve position. The model receives the resulting state and must not apply a second move. These explicit codes bypass model-mediated movement checks; they enforce geometry and doors, not narrative hazards.
-- Model receives the matching code/action/label list and instructions to use codes for travel choices; ordinary numeric selections and free text retain the V4 narrative update mechanism. Model cooperation remains necessary for that mechanism and for prose formatting. When the model moves via a narrative update, old codes should not be offered as new routes; the panel refreshes them.
-- No changes to deterministic geometry or State v1. Existing seed, explored rooms and state remain intact. Seed regeneration stays opt-in. No deploy workflow or metadata is bundled.
+## Panel
 
-## Test on Chub
-1. Verify the panel says v5.1 and the current seed is unchanged.
-2. From the initial room of seed 125354087416, if still at F1R1, the visible south exit offers S1 and S2. Send S2 as a separate message; check the new room and map. Then use an available return code displayed on the refreshed map.
-3. Send an unavailable code and verify position is unchanged. Check ordinary inspection and normal numbered choices.
-4. Check persistence after page reload. For narrative choices, the model still needs the valid MAP_UPDATE suffix. MAP-PROMPT.txt is an optional replacement for old map-specific instructions only, not the entire RPG prompt.
+- One movement button per available compass exit and applicable stairs, derived from the fixed map. When a corridor leads to a reachable next room, the single button requests traversal, which can still stop at the entrance. No separate entrance/room buttons for the same exit.
+- Actions & dialogue buttons come from the latest AI response's structured MAP_UPDATE choices list. Zero options is valid. Choices clear when the next input begins, and are replaced rather than accumulated. The engine validates data, drops duplicate labels/prompts and exact duplicates of known movement prompts, with a defensive maximum of 32 entries. No fixed menu. AI is instructed to omit duplicate visible menus and keep prose natural. It must comply with the structured protocol; if no valid metadata arrives, narrative choices are not invented.
+- Every selection prepares a natural chat prompt, tries to copy it, and offers a read-only text field for manual copying if clipboard access is denied. Paste and send using Chub's normal composer. Native automatic send is not implemented or verified: use the previously provided inspect-chub-sdk.yml separately to collect the installed SDK for analysis.
+- The map never advances simply because a button was clicked. The DM adjudicates the attempt; the engine validates a turn-bound update. STAY preserves location; the requested action advances only along a valid geometric route, or stops at its corridor entrance. The model must correctly report whether movement succeeded; combat is not independently simulated by the map. Movement is discretized to room centers/corridor entrances and stairs.
+- Existing seed, geometry, exploration and panel controls remain compatible. No new registration is needed.
 
-Local TypeScript engine tests: 21/21. Full React/SDK build, label layout in Chub, and actual chat persistence require live verification. This package has not been deployed.
+## Verification
+
+30/30 engine tests passed locally, including dynamic button counts, replacing actions each turn, duplicate and invalid input handling, stale responses, blocked attempts and persistence. Chub SDK/React build, rendered buttons, model adherence, clipboard behavior and any native automatic submit capability remain to be verified on Chub. MAP-PROMPT.txt is an optional integration instruction; the Stage also injects the protocol via stageDirections.
